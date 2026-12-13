@@ -1,0 +1,117 @@
+<!-- update-card:start (in-app update card, Claude 2026-12-12; shared by all hub web apps, keep this block) -->
+<div id="ucCard" role="dialog" aria-live="polite" aria-label="Update available" hidden
+  style="position:fixed;left:12px;right:12px;bottom:16px;z-index:2147483000;max-width:380px;margin-left:auto;background:#0f1b2d;color:#e2e8f0;border:1px solid rgba(34,211,238,.6);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.45);padding:14px 16px;font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif">
+  <div style="display:flex;gap:12px;align-items:flex-start">
+    <div aria-hidden="true" style="width:34px;height:34px;flex:none;border-radius:10px;background:linear-gradient(135deg,#06b6d4,#2563eb);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">&#8593;</div>
+    <div style="flex:1;min-width:0">
+      <div id="ucTitle" style="font-weight:700;color:#fff">Update available</div>
+      <div id="ucText" style="font-size:12.5px;color:#cbd5e1;margin-top:2px">A newer version of this app is ready.</div>
+    </div>
+  </div>
+  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+    <button id="ucLater" type="button" style="background:none;border:0;color:#cbd5e1;font:600 12.5px system-ui,sans-serif;padding:7px 10px;cursor:pointer">Later</button>
+    <button id="ucGo" type="button" style="background:#06b6d4;border:0;color:#04111f;font:700 12.5px system-ui,sans-serif;padding:7px 16px;border-radius:12px;cursor:pointer">Update now</button>
+  </div>
+</div>
+<script>
+/* In-app update card.
+   Shows "Update available -> Update now" when a newer version of this page is deployed.
+   Two signals: (1) the deployed copy of this page differs from the one seen at start-up
+   (or its <meta name="app-version"> is newer), (2) a new service worker is waiting.
+   "Update now" removes the old service worker and caches and reloads into the new version.
+   Off inside Android app wrappers (Google Play's own update card handles those). */
+(function () {
+  'use strict';
+  var W = window, D = document;
+  if (W.__updateCardLoaded) return; W.__updateCardLoaded = true;
+  var EVERY_MS = 30 * 60 * 1000, SNOOZE_MS = 6 * 3600 * 1000, KEY = 'updateCardSnooze:' + location.pathname;
+  var host = location.hostname || '';
+  var enabled = location.protocol === 'https:' && host !== 'appassets.androidplatform.net' &&
+    !/^(localhost|127\.0\.0\.1)$/.test(host) && !W.AndroidBridge && !W.Android;
+  if (W.__ucForceEnable) enabled = true; // tests only
+  var baseline = null, offered = null, inflight = null;
+
+  function $(id) { return D.getElementById(id); }
+  var RU = /^ru/i.test(navigator.language || '');
+  var TX = RU ? { title: '\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435', text: '\u0413\u043e\u0442\u043e\u0432\u0430 \u043d\u043e\u0432\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f.', go: '\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c', later: '\u041f\u043e\u0437\u0436\u0435', busy: '\u041e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435\u2026', busyText: '\u0417\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442\u0441\u044f \u043d\u043e\u0432\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f.' }
+    : { title: 'Update available', text: 'A newer version of this app is ready.', go: 'Update now', later: 'Later', busy: 'Updating\u2026', busyText: 'Loading the new version.' };
+  function hash(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
+  function metaVersion(html) { var m = /<meta\s+name=["']app-version["']\s+content=["']([^"']+)["']/i.exec(html); return m ? m[1] : null; }
+  function myVersion() { var m = D.querySelector('meta[name="app-version"]'); return m ? m.getAttribute('content') : null; }
+  function snoozed(tag) { try { var z = JSON.parse(localStorage.getItem(KEY) || '{}'); return z.tag === tag && Date.now() < z.until; } catch (e) { return false; } }
+  function show(tag, manual) {
+    offered = tag;
+    if (!manual && snoozed(tag)) return;
+    var c = $('ucCard'); if (c) c.hidden = false;
+  }
+  function hide() { var c = $('ucCard'); if (c) c.hidden = true; }
+
+  function pageText() {
+    var ownPageUrl = location.pathname + '?__uc=' + Date.now();   // this same page, from this same site
+    return fetch(ownPageUrl, { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); });
+  }
+
+  // Exposed so an About popup can offer "Check for updates".
+  W.checkAppUpdateNow = function (manual) {
+    if (!enabled) return Promise.resolve('off');
+    if (inflight) return inflight.then(function (r) { if (r === 'available' && manual === true && offered) show(offered, true); return r; });
+    var swCheck = ('serviceWorker' in navigator) ? navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg) return false;
+      return reg.update().catch(function () {}).then(function () { return !!(reg.waiting && navigator.serviceWorker.controller); });
+    }).catch(function () { return false; }) : Promise.resolve(false);
+    inflight = Promise.all([pageText().catch(function () { return null; }), swCheck]).then(function (r) {
+      inflight = null;
+      var html = r[0], swWaiting = r[1], tag = null;
+      if (html) {
+        var mine = myVersion(), theirs = metaVersion(html);
+        if (mine && theirs) { if (theirs !== mine) tag = 'v:' + theirs; }
+        else { var h = hash(html); if (baseline === null) baseline = h; else if (h !== baseline) tag = 'h:' + h; }
+      }
+      if (!tag && swWaiting) tag = 'sw';
+      if (tag) { show(tag, manual === true); return 'available'; }
+      return 'none';
+    }, function () { inflight = null; return 'none'; });
+    return inflight;
+  };
+
+  function applyUpdate() {
+    var t = $('ucTitle'), x = $('ucText'), go = $('ucGo');
+    if (t) t.textContent = TX.busy; if (x) x.textContent = TX.busyText; if (go) go.disabled = true;
+    var steps = [];
+    if ('serviceWorker' in navigator) steps.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+      return Promise.all(rs.map(function (r) { if (r.waiting) try { r.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {} return r.unregister(); }));
+    }).catch(function () {}));
+    if (W.caches && caches.keys) steps.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }).catch(function () {}));
+    Promise.all(steps).then(function () {
+      var u = location.pathname + '?updated=' + Date.now() + location.hash;
+      location.replace(u);
+    });
+  }
+
+  function init() {
+    if (!enabled || !$('ucCard')) return;
+    $('ucTitle').textContent = TX.title; $('ucText').textContent = TX.text; $('ucGo').textContent = TX.go; $('ucLater').textContent = TX.later;
+    $('ucGo').addEventListener('click', applyUpdate);
+    $('ucLater').addEventListener('click', function () {
+      try { localStorage.setItem(KEY, JSON.stringify({ tag: offered, until: Date.now() + SNOOZE_MS })); } catch (e) {}
+      hide();
+    });
+    // Tidy the address bar after an update reload.
+    if (/[?&]updated=\d+/.test(location.search) && history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search.replace(/[?&]updated=\d+/, '').replace(/^&/, '?') + location.hash);
+    }
+    setTimeout(function () { W.checkAppUpdateNow(false); }, 3000);
+    setInterval(function () { if (!D.hidden) W.checkAppUpdateNow(false); }, EVERY_MS);
+    D.addEventListener('visibilitychange', function () { if (!D.hidden) W.checkAppUpdateNow(false); });
+    if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg) return;
+      reg.addEventListener('updatefound', function () {
+        var nw = reg.installing; if (!nw) return;
+        nw.addEventListener('statechange', function () { if (nw.state === 'installed' && navigator.serviceWorker.controller) show('sw', false); });
+      });
+    }).catch(function () {});
+  }
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
+<!-- update-card:end -->

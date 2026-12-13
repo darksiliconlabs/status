@@ -1,0 +1,4 @@
+dist/
+locked/
+status.json
+__pycache__/

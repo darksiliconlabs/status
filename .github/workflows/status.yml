@@ -1,0 +1,61 @@
+name: Daily status page
+on:
+  schedule:
+    - cron: "47 11 * * *"   # ~6:47 AM ET in winter, 7:47 AM ET in summer
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Collect
+        env:
+          STATUS_APPS: ${{ secrets.STATUS_APPS }}
+          STATUS_GH_TOKEN: ${{ secrets.STATUS_GH_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          pip install --quiet google-auth requests
+          python3 collect.py
+      - name: Build page
+        run: |
+          python3 build.py status.json
+          python3 tools/about_inject.py dist/index.html "App status" v1.0.0 ".brand-icon"
+          python3 tools/inject_update_card.py dist/index.html
+      - name: Lock with password (never publish the page unlocked)
+        env:
+          STATICRYPT_PASSWORD: ${{ secrets.STATUS_PAGE_PASSWORD }}
+        run: |
+          if [ -z "$STATICRYPT_PASSWORD" ]; then echo "STATUS_PAGE_PASSWORD secret is missing: refusing to publish the page unlocked"; exit 1; fi
+          mkdir -p locked
+          npx --yes staticrypt@3 dist/index.html -d locked --short --remember 30 \
+            --salt "$(python3 -c 'import json;print(json.load(open(".staticrypt.json"))["salt"])')" \
+            --template-title "App status" --template-instructions "Enter the status page password." \
+            --template-button "Open"
+          mv locked/index.html dist/index.html
+          grep -q staticrypt dist/index.html
+          rm -f status.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
